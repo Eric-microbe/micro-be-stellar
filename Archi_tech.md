@@ -24,9 +24,8 @@ graph TB
         PHONE[Smartphone]
     end
 
-    subgraph Auth["Authentication"]
-        PK[Passkeys<br/>Face ID / fingerprint]
-        PR[Privy<br/>email / phone]
+    subgraph Auth["Authentication (Privy)"]
+        PR[Privy<br/>passkeys / email / phone]
     end
 
     subgraph Frontend
@@ -56,8 +55,8 @@ graph TB
         BORNES[DE453 A8 Bollards]
     end
 
-    PHONE --> PK & PR
-    PK & PR --> PWA
+    PHONE --> PR
+    PR --> PWA
     PWA --> API
     DASH --> API
     API --> CM
@@ -89,30 +88,26 @@ The asset model reflects this reality:
 
 ```mermaid
 graph LR
-    subgraph Primary
-        PK[Passkeys<br/>Face ID / fingerprint<br/>Native Stellar smart account]
-    end
-
-    subgraph Alternative
-        PR[Privy Tier 2<br/>Email / phone<br/>Embedded wallet]
+    subgraph Boaters
+        PR[Privy<br/>passkeys / email / phone<br/>Embedded wallet]
     end
 
     subgraph Admin
         SWK[Stellar Wallets Kit<br/>Freighter / xBull<br/>Harbor dashboard]
     end
 
-    PK -->|Boaters| WALLET[Stellar Wallet]
-    PR -->|Boaters + harbor staff| WALLET
+    PR -->|Boaters + harbor staff| WALLET[Stellar Wallet]
     SWK -->|Admin operations| WALLET
 ```
 
-### Passkeys (Protocol 21, secp256r1) - Primary onboarding
+### Privy - Boater onboarding + harbor admin
 
-Boaters authenticate using Face ID or fingerprint via the WebAuthn standard. A Stellar smart account is created using a custom account contract with `__check_auth` that validates the passkey signature (secp256r1, enabled by Protocol 21 / CAP-0051). No seed phrase, no wallet app to install. The wallet is recoverable via the boater's Apple/Google account.
+Privy handles all wallet creation and authentication. Boaters can sign up using:
+- **Passkeys** (Face ID / fingerprint) for biometric authentication
+- **Email** or **phone number** as alternatives
+- **Social login** (Google, Apple) as additional options
 
-### Privy - Alternative onboarding + harbor admin
-
-For boaters without compatible biometrics (older devices), Privy provides an embedded wallet via email or phone number. Privy on Stellar operates at Tier 2: wallet creation and raw transaction signing only. The backend builds all Soroban transactions using `@stellar/stellar-sdk` and submits them to Privy for signature via the server wallet API (`signTransaction`).
+Privy creates an embedded Stellar wallet for each user. On Stellar, Privy operates at Tier 2: wallet creation and raw transaction signing only. The backend builds all Soroban transactions using `@stellar/stellar-sdk` and submits them to Privy for signature via the server wallet API (`signTransaction`). The boater never sees a seed phrase or wallet address.
 
 Harbor office staff also use Privy for day-to-day admin operations (crediting residents, monitoring).
 
@@ -282,7 +277,7 @@ Degraded connectivity mode: if the local server loses internet, the middleware s
 | Soroban smart contract | CreditManager (business logic, tariffs, marina registry) |
 | Soroban events | Tamper-proof purchase/consumption/refund trail, indexed off-chain |
 | Storage TTL strategy (instance bump) | Marina registry + tariffs |
-| Passkeys / secp256r1 (Protocol 21, CAP-0051) | Biometric smart-account onboarding |
+| Privy passkeys (WebAuthn) | Biometric authentication for wallet access (Face ID / fingerprint) |
 | EURC (Circle) on Stellar | EUR-denominated treasury, no FX risk |
 
 ### Stellar Ecosystem Impact
