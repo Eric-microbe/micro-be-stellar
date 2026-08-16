@@ -1,59 +1,59 @@
-# Architecture Micro BE × Stellar
+# Micro BE x Stellar - Technical Architecture
 
-## Contexte
+## Context
 
-Micro BE opère un réseau de bornes connectées de distribution d'eau et d'électricité dans les ports de plaisance français : **11 ports déployés, 925 bornes en production** (dont Ajaccio 250, Sainte-Maxime 200, Solenzara 110), plus 4 ports (~510 bornes) en pipeline signé. Le système de crédits actuel repose sur des cartes RFID Mifare.
+Micro BE operates a network of connected water and electricity bollards across French marinas: **11 marinas deployed, 925 bollards in production** (including Ajaccio 250, Sainte-Maxime 200, Solenzara 110), with 4 more marinas (~510 bollards) in the signed pipeline. The current credit system relies on Mifare RFID cards.
 
-Problèmes que l'intégration Stellar résout :
+Problems the Stellar integration solves:
 
-| Problème | Impact aujourd'hui | Réponse on-chain |
-|----------|--------------------|------------------|
-| **Fraude par clonage de cartes** | Les cartes Mifare 13.56 MHz sont clonables avec des lecteurs bon marché ; fraude estimée à ~8% du volume (~385 K€/an sur le réseau) | Les soldes vivent on-chain, mintés et brûlés uniquement par le contrat CreditManager. Rien à cloner |
-| **Dépendance à la capitainerie** | Recharger ses crédits impose de passer par la capitainerie | Le plaisancier achète ses crédits 24/7 depuis la PWA, paiement CB, crédits dans son wallet en quelques secondes |
-| **Pas de trace infalsifiable** | Les relevés de consommation vivent dans des logs serveur modifiables | Chaque achat, consommation et remboursement émet un event on-chain horodaté |
+| Problem | Impact today | On-chain answer |
+|---------|-------------|-----------------|
+| **Card cloning fraud** | Mifare 13.56 MHz cards are clonable with cheap readers; fraud estimated at ~8% of volume (~€385K/year across the network) | Balances live on-chain, minted and burned only by the CreditManager contract. Nothing to clone |
+| **Harbor office dependency** | Topping up credits requires going through the harbor office | Boaters buy credits 24/7 from the PWA, card payment, credits land in their wallet in seconds |
+| **No tamper-proof record** | Consumption records live in mutable server logs | Every purchase, consumption and refund emits a timestamped on-chain event |
 
-L'infrastructure existante (bornes, réseau Zigbee, serveur local Synport) n'est pas modifiée : la solution développée sur Stellar se branche sur l'API Micro BE existante.
+The existing infrastructure (bollards, Zigbee mesh, Synport local server) is not modified: the solution built on Stellar plugs into the existing Micro BE API.
 
 ---
 
-## Vue d'ensemble
+## Overview
 
 ```mermaid
 graph TB
-    subgraph Plaisancier
+    subgraph Boater
         PHONE[Smartphone]
     end
 
-    subgraph Auth["Authentification"]
-        PK[Passkeys<br/>Face ID / empreinte]
-        PR[Privy<br/>email / téléphone]
+    subgraph Auth["Authentication"]
+        PK[Passkeys<br/>Face ID / fingerprint]
+        PR[Privy<br/>email / phone]
     end
 
     subgraph Frontend
-        PWA[PWA Plaisancier<br/>Next.js + React]
-        DASH[Dashboard Capitainerie<br/>Next.js + shadcn/ui]
+        PWA[Boater PWA<br/>Next.js + React]
+        DASH[Harbor Dashboard<br/>Next.js + shadcn/ui]
     end
 
     subgraph Backend["Backend API (Node.js)"]
         API[API Gateway]
-        MW[Middleware IoT]
+        MW[IoT Middleware]
     end
 
-    subgraph Stellar["Réseau Stellar"]
-        CM[CreditManager<br/>Smart Contract Soroban]
-        WATER[WATER par port<br/>Classic Asset + SAC]
-        ELEC[ELEC par port<br/>Classic Asset + SAC]
+    subgraph Stellar["Stellar Network"]
+        CM[CreditManager<br/>Soroban Smart Contract]
+        WATER[WATER per marina<br/>Classic Asset + SAC]
+        ELEC[ELEC per marina<br/>Classic Asset + SAC]
         EURC[EURC / USDC<br/>on/off-ramp]
     end
 
-    subgraph OnRamp["On/Off-Ramp (redondant)"]
-        BR[Bridge by Stripe<br/>SEPA principal - EURC]
-        MR[Mercuryo<br/>Fallback CB - USDC]
+    subgraph OnRamp["On/Off-Ramp (redundant)"]
+        BR[Bridge by Stripe<br/>SEPA primary - EURC]
+        MR[Mercuryo<br/>Card fallback - USDC]
     end
 
-    subgraph MicroBE["Infra Micro BE (inchangée)"]
-        SERV[Serveur local Synport]
-        BORNES[Bornes DE453 A8]
+    subgraph MicroBE["Micro BE Infra (unchanged)"]
+        SERV[Synport Local Server]
+        BORNES[DE453 A8 Bollards]
     end
 
     PHONE --> PK & PR
@@ -72,259 +72,267 @@ graph TB
 
 ---
 
-## Modèle multi-ports des assets
+## Multi-marina asset model
 
-Chaque port est un environnement juridique et tarifaire distinct : les prix de l'eau et de l'électricité sont fixés par arrêté municipal (DSP ou régie), et la capitainerie est l'entité qui vend et honore les crédits.
+Each marina is a distinct legal and tariff environment: water/electricity prices are set by municipal decree (public service delegation or municipal authority), and the harbor office is the entity that sells and honors the credits.
 
-Le modèle d'assets reflète cette réalité :
+The asset model reflects this reality:
 
-- **Un compte issuer par port** — l'émetteur des tokens WATER et ELEC est le compte de la capitainerie du port. Les assets gardent les mêmes codes (`WATER`, `ELEC`) mais sont des assets distincts par port car l'issuer diffère (`WATER:G_AJACCIO` ≠ `WATER:G_MARSEILLE`).
-- **Les crédits ne sont pas transférables entre ports** — un token WATER émis à Ajaccio n'est consommable que sur les bornes d'Ajaccio, aux tarifs d'Ajaccio. C'est exactement le fonctionnement juridique actuel des crédits.
-- **C'est le compte qui est interopérable, pas les crédits** — le plaisancier garde un **wallet Stellar unique pour tout le réseau**. En naviguant de Marseille à Ajaccio, le même wallet reçoit simplement une paire de trustlines supplémentaire. Une seule app, une seule identité, des soldes par port — contre une carte physique par port aujourd'hui.
-- **Trésorerie consolidée par port** — chaque port a sa propre position de trésorerie EURC dans le CreditManager et fait son cash out indépendamment.
+- **One issuer account per marina** — the issuer of WATER and ELEC is the marina's harbor office account. Assets keep the same codes (`WATER`, `ELEC`) but are distinct assets per marina because the issuer differs (`WATER:G_AJACCIO` ≠ `WATER:G_MARSEILLE`).
+- **Credits are not transferable between marinas** — a WATER token issued in Ajaccio is only redeemable at Ajaccio bollards, at Ajaccio tariffs. This matches how the credits work legally today.
+- **The account is interoperable, not the credits** — a boater keeps a **single Stellar wallet for the whole network**. Sailing from Marseille to Ajaccio, the same wallet simply holds an additional trustline pair. One app, one identity, per-marina balances — versus one physical card per marina today.
+- **Consolidated treasury per marina** — each marina has its own EURC treasury position inside the CreditManager and cashes out independently.
 
 ---
 
-## Couche 1 — Wallets & authentification
+## Layer 1 - Wallets & Authentication
 
 ```mermaid
 graph LR
-    subgraph Principal
-        PK[Passkeys<br/>Face ID / empreinte<br/>Smart account Stellar natif]
+    subgraph Primary
+        PK[Passkeys<br/>Face ID / fingerprint<br/>Native Stellar smart account]
     end
 
-    subgraph Alternatif
-        PR[Privy Tier 2<br/>Email / téléphone<br/>Wallet embedded]
+    subgraph Alternative
+        PR[Privy Tier 2<br/>Email / phone<br/>Embedded wallet]
     end
 
     subgraph Admin
-        SWK[Stellar Wallets Kit<br/>Freighter / xBull<br/>Dashboard capitainerie]
+        SWK[Stellar Wallets Kit<br/>Freighter / xBull<br/>Harbor dashboard]
     end
 
-    PK -->|Plaisanciers| WALLET[Wallet Stellar]
-    PR -->|Plaisanciers + staff capitainerie| WALLET
-    SWK -->|Opérations admin| WALLET
+    PK -->|Boaters| WALLET[Stellar Wallet]
+    PR -->|Boaters + harbor staff| WALLET
+    SWK -->|Admin operations| WALLET
 ```
 
-### Passkeys (Protocol 21, secp256r1) — Onboarding principal
+### Passkeys (Protocol 21, secp256r1) - Primary onboarding
 
-Le plaisancier s'authentifie par Face ID ou empreinte via le standard WebAuthn. Un smart account Stellar est créé via un custom account contract dont le `__check_auth` valide la signature passkey (secp256r1, activé par Protocol 21 / CAP-0051). Pas de seed phrase, pas d'app wallet à installer. Le wallet est récupérable via le compte Apple/Google du plaisancier.
+Boaters authenticate using Face ID or fingerprint via the WebAuthn standard. A Stellar smart account is created using a custom account contract with `__check_auth` that validates the passkey signature (secp256r1, enabled by Protocol 21 / CAP-0051). No seed phrase, no wallet app to install. The wallet is recoverable via the boater's Apple/Google account.
 
-### Privy — Onboarding alternatif + admin capitainerie
+### Privy - Alternative onboarding + harbor admin
 
-Pour les plaisanciers sans biométrie compatible (appareils anciens), Privy fournit un wallet embedded via email ou numéro de téléphone. Privy sur Stellar opère en Tier 2 : création de wallet et signature de transaction brute uniquement. Le backend construit toutes les transactions Soroban via `@stellar/stellar-sdk` et les soumet à Privy pour signature via la server wallet API (`signTransaction`).
+For boaters without compatible biometrics (older devices), Privy provides an embedded wallet via email or phone number. Privy on Stellar operates at Tier 2: wallet creation and raw transaction signing only. The backend builds all Soroban transactions using `@stellar/stellar-sdk` and submits them to Privy for signature via the server wallet API (`signTransaction`).
 
-Le staff des capitaineries utilise aussi Privy pour les opérations admin du quotidien (crédit des résidents, supervision).
+Harbor office staff also use Privy for day-to-day admin operations (crediting residents, monitoring).
 
-### Stellar Wallets Kit — Dashboard admin
+### Stellar Wallets Kit - Admin dashboard
 
-Le dashboard capitainerie se connecte à Freighter ou xBull via SWK pour les opérations admin on-chain à plus haut niveau de confiance : configuration des tarifs (`set_tariff`), distribution batch (`batch_purchase`), enregistrement d'infrastructure (`register_port`, `register_borne`). SWK fournit un sélecteur de wallet unifié via `StellarWalletsKit.openModal()` et la signature via `kit.signTransaction(xdr)`.
+The harbor dashboard connects to Freighter or xBull via SWK for on-chain admin operations requiring higher trust: tariff configuration (`set_tariff`), batch credit distribution (`batch_purchase`), and infrastructure registration (`register_port`, `register_borne`). SWK provides a unified wallet selector modal via `StellarWalletsKit.openModal()` and transaction signing via `kit.signTransaction(xdr)`.
 
 ### Account Sponsoring
 
-Le backend sponsorise toutes les réserves des wallets plaisanciers via les opérations `BEGIN_SPONSORING_FUTURE_RESERVES` / `END_SPONSORING_FUTURE_RESERVES`. À la création d'un compte, le backend finance :
+The backend sponsors all boater wallet reserves using `BEGIN_SPONSORING_FUTURE_RESERVES` / `END_SPONSORING_FUTURE_RESERVES` operations. When a boater creates an account, the backend funds:
 
-- Solde minimum du compte : 1 XLM (2 × 0.5 XLM de base reserve)
-- Trustlines EURC + WATER + ELEC du port d'attache : 3 × 0.5 XLM
-- **Total : ~2.5 XLM par plaisancier** à l'onboarding, récupérable via `AccountMerge` si le plaisancier quitte le système
-- Chaque port supplémentaire visité : +1 XLM (paire de trustlines WATER + ELEC, ajoutée à la première visite, sponsorisée et récupérable elle aussi)
+- Account minimum balance: 1 XLM (2 x 0.5 XLM base reserve)
+- Trustlines EURC + WATER + ELEC of the home marina: 3 x 0.5 XLM
+- **Total: ~2.5 XLM per boater** at onboarding, recoverable via `AccountMerge` if the boater leaves the system
+- Each additional marina visited: +1 XLM (WATER + ELEC trustline pair, added on first visit, also sponsored and recoverable)
 
-Tous les frais de transaction sont également couverts par le compte signataire du backend. Le plaisancier ne détient, n'achète et ne voit jamais de XLM.
+All transaction fees are also covered by the backend's signing account. The boater never holds, acquires, or sees XLM.
 
 ---
 
-## Couche 2 — Flux financier
+## Layer 2 - Financial Flow
 
 ```mermaid
 sequenceDiagram
-    participant P as Plaisancier
+    participant B as Boater
     participant PWA as PWA
     participant S as Stripe
     participant BR as Bridge
     participant CM as CreditManager
     participant ST as Stellar
 
-    P->>PWA: Paie 50€ par CB
-    PWA->>S: Paiement carte
-    S->>BR: 50€ EUR
+    B->>PWA: Pays 50 EUR via card
+    PWA->>S: Card payment
+    S->>BR: 50 EUR
     BR->>ST: 50 EURC on-chain
-    ST->>CM: EURC reçus
-    CM->>ST: Mint WATER + ELEC (assets du port)
-    ST-->>PWA: Tokens dans le wallet
+    ST->>CM: EURC received
+    CM->>ST: Mint WATER + ELEC (marina's assets)
+    ST-->>PWA: Tokens in wallet
 
-    Note over CM: Les EURC restent dans la position<br/>de trésorerie du port jusqu'au cash out
+    Note over CM: EURC stays in the marina's<br/>treasury position until cash out
 
-    CM->>BR: Cash out (quand le port veut)
-    BR->>S: EUR sur compte bancaire du port
+    CM->>BR: Cash out (when marina wants)
+    BR->>S: EUR to marina bank account
 ```
 
-### Modèle KYC
+### Why stablecoins instead of direct Stripe payments
 
-Chaque plaisancier passe un KYC unique lors de son premier achat de crédits, via Bridge (ou Mercuryo en fallback). Bridge et Mercuryo gèrent le processus de vérification d'identité directement. Pour les petits montants dans l'EEE, c'est un processus léger (nom, email, date de naissance) qui prend moins d'une minute. Le KYC est effectué une seule fois et reste valide pour tous les achats suivants.
+A simpler architecture would skip stablecoins entirely: Stripe collects EUR, the backend mints WATER/ELEC tokens, done. The reason for routing through EURC on Stellar is the marina treasury.
 
-### Redondance On/Off-Ramp
+When boaters purchase credits, the corresponding EURC accumulates in the CreditManager contract. This creates a pool of dormant stablecoin capital, particularly from annual residents who prepay large credit packages at the beginning of the season. By holding this treasury on-chain as EURC rather than off-chain as EUR in a bank account, the architecture enables future integration with Stellar DeFi yield protocols, allowing marinas to earn yield on idle funds through a licensed treasury manager. This is not part of the current scope but the on-chain treasury model makes it possible without architectural changes.
 
-**Bridge (by Stripe) — Principal** : API B2B, règlement SEPA Instant, frais ~0.10%. Micro BE crée un compte client Bridge par port. À chaque achat de crédits, le backend appelle `POST /v0/transfers` pour convertir les EUR en EURC sur Stellar. EURC est un stablecoin adossé à l'euro (Circle) émis nativement sur Stellar — aucun risque de change. Pour le cash out des ports, une liquidation address reconvertit les EURC en EUR via SEPA à 1:1.
+Additionally, on-chain stablecoin settlement provides a transparent, verifiable payment trail between boaters, the CreditManager contract, and marina cash-outs, which is valuable for public concession operators (municipalities, DSPs) that require full financial traceability.
 
-**Mercuryo — Fallback** : si Bridge est indisponible, le système bascule sur le widget embarquable Mercuryo (intégration `<iframe>`). Le plaisancier paie par carte (Visa/MC). Mercuryo règle en USDC sur Stellar (EURC non supporté par Mercuryo). Le contrat CreditManager accepte EURC et USDC ; la trustline USDC (0.5 XLM, sponsorisée) n'est provisionnée que si le chemin fallback est utilisé. L'exposition de change (EUR/USD) ne s'applique que pendant une indisponibilité de Bridge, attendue comme rare.
+### KYC model
+
+Each boater completes a one-time KYC through Bridge (or Mercuryo as fallback) during their first credit purchase. Bridge and Mercuryo handle the identity verification process directly. For small amounts in the EEA, this is a lightweight process (name, email, date of birth) that takes under a minute. The KYC is completed once and remains valid for all subsequent purchases.
+
+### On/Off-Ramp redundancy
+
+**Bridge (by Stripe) - Primary**: B2B API, SEPA Instant settlement, ~0.10% fees. Micro BE creates a Bridge customer account for each marina. When a boater purchases credits, the backend calls `POST /v0/transfers` to convert EUR to EURC on Stellar. EURC is a EUR-pegged stablecoin (Circle) natively issued on Stellar, eliminating any currency exchange risk. For marina cash-outs, a liquidation address converts EURC back to EUR via SEPA at 1:1.
+
+**Mercuryo - Fallback**: If Bridge experiences downtime, the system routes through Mercuryo's embeddable widget (`<iframe>` integration). The boater pays via card (Visa/MC). Mercuryo settles in USDC on Stellar (EURC not supported by Mercuryo). The CreditManager contract accepts both EURC and USDC; the USDC trustline (0.5 XLM, sponsored) is provisioned only when the fallback path is used. Minor currency exposure (EUR/USD) applies only during Bridge downtime, which is expected to be rare.
 
 ---
 
-## Couche 3 — Smart contract Soroban (CreditManager)
+## Layer 3 - Soroban Smart Contract (CreditManager)
 
 ### Assets
 
-WATER et ELEC en Stellar Classic Assets — un issuer par port (voir modèle multi-ports) — manipulés depuis Soroban via leur Stellar Asset Contract (SAC).
+WATER and ELEC as Stellar Classic Assets — one issuer per marina (see multi-marina model) — manipulated from Soroban via their Stellar Asset Contract (SAC).
 
-Pourquoi des Classic Assets : les trustlines n'ont pas de TTL et ne demandent aucune maintenance. Un mapping de storage Soroban pur exigerait des bumps de TTL périodiques pour rester vivant — complexité opérationnelle inutile pour des comptes dormants (plaisanciers saisonniers qui peuvent ne pas revenir pendant 2 ans et plus).
+Why Classic Assets: Classic Asset trustlines have no TTL and require no maintenance. A pure Soroban storage mapping requires periodic TTL bumping to remain live, adding operational complexity for dormant accounts (seasonal boaters who may not return for 2+ years).
 
-Flags : AUTH_REQUIRED + AUTH_REVOCABLE + AUTH_CLAWBACK_ENABLED
+Flags: AUTH_REQUIRED + AUTH_REVOCABLE + AUTH_CLAWBACK_ENABLED
 
-- AUTH_REQUIRED : seuls les wallets onboardés via la plateforme peuvent détenir des crédits
-- AUTH_REVOCABLE + CLAWBACK : gestion des erreurs opérationnelles (mauvais plaisancier crédité, compte signalé volé) — pas une protection anti-double-dépense, que le ledger garantit déjà par design
+- AUTH_REQUIRED: only wallets onboarded through the platform can hold credits
+- AUTH_REVOCABLE + CLAWBACK: operational error handling (wrong boater credited, stolen account reported) — not double-spend protection, which the ledger already guarantees by design
 
-### Fonctions principales
+### Core Functions
 
-- `purchase_credits` — mint des WATER/ELEC du port après réception EURC ou USDC
-- `consume_credits` — burn quand la borne consomme (appelé par le middleware)
-- `refund_credits` — restitution des crédits non consommés
-- `batch_purchase` — crédite N résidents en une opération (pour la capitainerie)
-- `set_tariff` — configuration des tarifs eau/élec par port
-- `register_port` / `register_borne` — enregistrement d'un port (issuer + adresses SAC + treasury + tarifs) / d'une borne
+- `purchase_credits` : mint WATER/ELEC of the marina after EURC or USDC receipt
+- `consume_credits` : burn when the bollard consumes (called by middleware)
+- `refund_credits` : return unconsumed credits
+- `batch_purchase` : credit N residents in one operation (for the harbor office)
+- `set_tariff` : configure water/electricity tariffs per marina
+- `register_port` / `register_borne` : register a marina (issuer + SAC addresses + treasury + tariffs) / a bollard
 
 ### Storage
 
-- `instance` : admin, registre des ports (par port : adresses SAC WATER/ELEC, treasury, tarifs). TTL 7 jours, bump auto à chaque appel. Les tarifs sont en instance car accédés à chaque transaction — pas de risque de perte par TTL expiré.
-- Soldes plaisanciers : dans les trustlines Classic (pas de TTL)
-- Events : indexés dans PostgreSQL (persistants au-delà de la rétention RPC 7 jours)
+- `instance`: admin, marina registry (per marina: WATER/ELEC SAC addresses, treasury, tariffs). TTL 7 days, auto bump on each call. Tariffs are in instance storage because they are accessed on every transaction — no risk of TTL expiry loss.
+- Boater balances: in Classic trustlines (no TTL)
+- Events: indexed in PostgreSQL (persisted beyond RPC 7-day retention)
 
 ---
 
-## Couche 4 — Middleware IoT ↔ Stellar
+## Layer 4 - IoT Middleware
 
 ```mermaid
 sequenceDiagram
-    participant P as Plaisancier
-    participant BO as Borne
-    participant SL as Serveur local
+    participant B as Boater
+    participant BO as Bollard
+    participant SL as Local Server
     participant MW as Middleware
     participant CM as CreditManager
 
-    P->>BO: Badge QR code
-    BO->>SL: Événement (Zigbee)
+    B->>BO: Scan QR code
+    BO->>SL: Event (Zigbee)
     SL->>MW: API event
-    MW->>MW: Vérifie solde (cache local)
-    MW->>BO: Autorise immédiatement
-    BO->>P: Eau + électricité disponibles
+    MW->>MW: Check balance (local cache)
+    MW->>BO: Authorize immediately
+    BO->>B: Water + electricity available
 
-    Note over MW,CM: En arrière-plan (async)
+    Note over MW,CM: Background (async)
     MW->>CM: consume_credits()
-    CM-->>MW: TX confirmée (~5s)
-    MW->>MW: Met à jour le cache
+    CM-->>MW: TX confirmed (~5s)
+    MW->>MW: Update cache
 ```
 
-Pont entre le serveur local Micro BE et la blockchain.
+Bridge between the Micro BE local server and the blockchain.
 
-Latence : 0 seconde pour le plaisancier (autorisation depuis le cache). La confirmation Stellar (~5s) se fait en async.
+Latency: 0 seconds for the boater (authorization from cache). Stellar confirmation (~5s) happens async.
 
-Mode connectivité dégradée : si le serveur local perd internet, le middleware continue d'autoriser depuis son cache de soldes local. Le règlement blockchain est mis en file et réconcilié au retour de la connectivité. L'expérience du plaisancier n'est pas affectée.
-
----
-
-## Couche 5 — Frontend
-
-### PWA plaisancier (Next.js + React)
-
-- Création de compte (passkeys ou Privy)
-- Achat de crédits par CB, 24/7 — sans passage par la capitainerie
-- QR code d'identification pour la borne
-- Solde temps réel WATER + ELEC, par port
-- Historique des transactions
-- Demande de remboursement
-
-### Dashboard capitainerie (Next.js + shadcn/ui)
-
-- Vue temps réel des bornes et consommations
-- Distribution batch de crédits résidents (upload CSV)
-- Configuration des tarifs par port
-- Rapports de consommation (depuis l'indexer PostgreSQL)
-- Cash out trésorerie EURC → EUR via Bridge
+Degraded connectivity mode: if the local server loses internet, the middleware still authorizes from its local balance cache. Blockchain settlement is queued and reconciled when connectivity returns. The boater's experience is unaffected.
 
 ---
 
-## Intégrations Stellar (Integration Track)
+## Layer 5 - Frontend
 
-| # | Intégration | Catégorie liste SCF | Rôle |
-|---|-------------|---------------------|------|
-| 1 | **Privy** | Wallet Connection | Wallet embedded onboarding (email/tel) |
-| 2 | **Bridge (by Stripe)** | On/Off-Ramp | On/off-ramp principal EUR-EURC via SEPA |
-| 3 | **Mercuryo** | On/Off-Ramp | On-ramp fallback par carte bancaire (USDC) |
-| 4 | **Stellar Wallets Kit** | Wallet Connection | Connexion wallet du dashboard admin |
+### Boater PWA (Next.js + React)
 
-### Inventaire des primitives Stellar
+- Account creation (passkeys or Privy)
+- Credit purchase via card, 24/7 — no harbor office visit needed
+- QR code for bollard identification
+- Real-time WATER + ELEC balance, per marina
+- Transaction history
+- Refund requests
 
-| Primitive | Où elle est utilisée |
-|-----------|----------------------|
-| Classic Assets (credit_alphanum4) | WATER / ELEC, un issuer par port |
-| Stellar Asset Contract (SAC, interface SEP-41) | Mint/burn/clawback des WATER/ELEC depuis le CreditManager |
-| Flags issuer AUTH_REQUIRED / AUTH_REVOCABLE / AUTH_CLAWBACK_ENABLED | Crédits utilitaires en circuit fermé, correction d'erreurs opérationnelles |
-| Trustlines | Soldes plaisanciers (pas de TTL, zéro maintenance) |
-| Sponsored reserves (BeginSponsoringFutureReserves) | Comptes + trustlines plaisanciers, ~2.5 XLM, récupérables |
-| AccountMerge | Récupération des réserves quand un plaisancier quitte le système |
-| Smart contract Soroban | CreditManager (logique métier, tarifs, registre des ports) |
-| Events Soroban | Trace infalsifiable achats/consommations/remboursements, indexée off-chain |
-| Stratégie TTL storage (bump instance) | Registre des ports + tarifs |
-| Passkeys / secp256r1 (Protocol 21, CAP-0051) | Onboarding biométrique en smart account |
-| EURC (Circle) sur Stellar | Trésorerie libellée en euros, zéro risque de change |
+### Harbor Office Dashboard (Next.js + shadcn/ui)
 
-### Impact écosystème Stellar
+- Real-time bollard and consumption view
+- Batch credit distribution for residents (CSV upload)
+- Per-marina tariff configuration
+- Consumption reports (from PostgreSQL indexer)
+- Treasury cash out EURC to EUR via Bridge
 
-Chaque port génère une activité on-chain continue :
+---
 
-| Action | Opération Stellar | Fréquence |
-|--------|-------------------|-----------|
-| Onboarding plaisancier | Création de compte + trustlines (EURC, WATER, ELEC) + sponsoring | Une fois par plaisancier |
-| Achat de crédits | Transfert EURC + `purchase_credits` Soroban (mint WATER/ELEC) | Chaque recharge |
-| Consommation borne | `consume_credits` Soroban (burn WATER/ELEC) | Chaque session d'usage |
-| Remboursement | `refund_credits` Soroban | Au départ |
-| Distribution batch | `batch_purchase` Soroban (N mints) | Mensuel (résidents) |
-| Mise à jour tarif | `set_tariff` Soroban | Saisonnier |
-| Cash out du port | Off-ramp EURC via Bridge | Hebdomadaire/mensuel |
+## Stellar Integrations (Integration Track)
 
-Avec 11 ports et 925 bornes déployés, le réseau existant représente déjà **~8 000 comptes plaisanciers, ~1,1M de transactions par an et ~4,8 M€/an de flux de paiement** que cette architecture bascule on-chain (volume on/off-ramp EURC + invocations Soroban). Le pipeline signé (4 ports, ~510 bornes) porte cela à ~12 000 wallets, ~1,6M de transactions et ~7,5 M€/an. Chaque nouveau port ajouté au réseau augmente proportionnellement les wallets et le volume de transactions. L'UX non-crypto (passkeys, wallet invisible, paiement CB) rend Stellar accessible à une population (plaisanciers, 50-70 ans en moyenne) sans aucune littératie blockchain.
+| # | Integration | SCF List Category | Role |
+|---|-------------|-------------------|------|
+| 1 | **Privy** | Wallet Connection | Embedded wallet onboarding (email/phone) |
+| 2 | **Bridge (by Stripe)** | On/Off-Ramp | Primary EUR-EURC on/off-ramp via SEPA |
+| 3 | **Mercuryo** | On/Off-Ramp | Fallback on-ramp via card payment (USDC) |
+| 4 | **Stellar Wallets Kit** | Wallet Connection | Admin dashboard wallet connection |
+
+### Stellar primitives inventory
+
+| Primitive | Where it is used |
+|-----------|------------------|
+| Classic Assets (credit_alphanum4) | WATER / ELEC, one issuer per marina |
+| Stellar Asset Contract (SAC, SEP-41 interface) | Mint/burn/clawback of WATER/ELEC from the CreditManager |
+| Issuer flags AUTH_REQUIRED / AUTH_REVOCABLE / AUTH_CLAWBACK_ENABLED | Closed-loop utility credits, operational error recovery |
+| Trustlines | Boater balances (no TTL, no maintenance) |
+| Sponsored reserves (BeginSponsoringFutureReserves) | Boater accounts + trustlines, ~2.5 XLM, recoverable |
+| AccountMerge | Reserve recovery when a boater leaves the system |
+| Soroban smart contract | CreditManager (business logic, tariffs, marina registry) |
+| Soroban events | Tamper-proof purchase/consumption/refund trail, indexed off-chain |
+| Storage TTL strategy (instance bump) | Marina registry + tariffs |
+| Passkeys / secp256r1 (Protocol 21, CAP-0051) | Biometric smart-account onboarding |
+| EURC (Circle) on Stellar | EUR-denominated treasury, no FX risk |
+
+### Stellar Ecosystem Impact
+
+Each marina generates continuous on-chain activity:
+
+| Action | Stellar Operation | Frequency |
+|--------|------------------|-----------|
+| Boater onboarding | Account creation + trustlines (EURC, WATER, ELEC) + sponsoring | Once per boater |
+| Credit purchase | EURC transfer + Soroban `purchase_credits` (WATER/ELEC mint) | Each top-up |
+| Bollard consumption | Soroban `consume_credits` (WATER/ELEC burn) | Each usage session |
+| Credit refund | Soroban `refund_credits` | On departure |
+| Batch distribution | Soroban `batch_purchase` (N mints) | Monthly (residents) |
+| Tariff update | Soroban `set_tariff` | Seasonal |
+| Marina cash out | EURC off-ramp via Bridge | Weekly/monthly |
+
+With 11 marinas and 925 bollards deployed, the existing network already represents **~8,000 boater accounts, ~1.1M transactions per year and ~€4.8M/year of payment flow** that this architecture moves on-chain (EURC on/off-ramp volume + Soroban invocations). The signed pipeline (4 marinas, ~510 bollards) brings this to ~12,000 wallets, ~1.6M transactions and ~€7.5M/year. Each new marina added to the network increases wallets and transaction volume proportionally. The non-crypto UX (passkeys, invisible wallet, card payment) makes Stellar accessible to a demographic (leisure boaters, average age 50-70) with zero blockchain literacy.
 
 ---
 
 ## Threat Model (STRIDE)
 
-| Menace | Scénario | Mitigation |
+| Threat | Scenario | Mitigation |
 |--------|----------|------------|
-| **S — Spoofing** | Le middleware IoT usurpe l'identité d'une borne pour appeler `consume_credits` | `require_auth()` sur le contrat : seul le compte middleware autorisé peut appeler. Chaque borne est enregistrée via `register_borne` |
-| **T — Tampering** | Modification du solde d'un plaisancier | Soldes dans les trustlines Classic — immuables sauf via les fonctions du contrat (mint/burn) |
-| **R — Repudiation** | Une borne prétend ne pas avoir consommé les crédits | Chaque `consume_credits` émet un event Soroban horodaté, indexé dans PostgreSQL |
-| **I — Information Disclosure** | Soldes WATER/ELEC visibles on-chain | Par conception. Aucune donnée PII (nom, email, téléphone) n'est stockée on-chain |
-| **D — Denial of Service** | Spam de TX `consume_credits` pour vider un solde | Seul le middleware autorisé peut appeler `consume_credits`. Rate limiting côté backend |
-| **E — Elevation of Privilege** | Un plaisancier modifie les tarifs ou mint des crédits | `set_tariff` et `purchase_credits` protégés par `admin.require_auth()`. Séparation des rôles admin/user |
+| **S - Spoofing** | IoT middleware impersonates a bollard to call `consume_credits` | `require_auth()` on the contract: only the authorized middleware account can call. Each bollard registered via `register_borne` |
+| **T - Tampering** | Modification of a boater's balance | Balances in Classic trustlines, immutable except via contract functions (mint/burn) |
+| **R - Repudiation** | Bollard claims it did not consume credits | Each `consume_credits` emits a timestamped Soroban event, indexed in PostgreSQL |
+| **I - Info Disclosure** | WATER/ELEC balances visible on-chain | By design. No PII (name, email, phone) is stored on-chain |
+| **D - Denial of Service** | Spam `consume_credits` TX to drain a balance | Only the authorized middleware can call `consume_credits`. Rate limiting on backend |
+| **E - Elevation of Privilege** | Boater modifies tariffs or mints credits | `set_tariff` and `purchase_credits` protected by `admin.require_auth()`. Role separation admin/user |
 
 ---
 
-## Infrastructure existante (inchangée)
+## Existing Infrastructure (unchanged)
 
-- Bornes DE453 A8 : inchangées
-- Réseau maillé Zigbee : inchangé
-- Serveur local Synport : inchangé, le middleware se branche sur son API
-- Dashboard Notiflu : reste en parallèle, le nouveau dashboard cohabite
+- DE453 A8 bollards: unchanged
+- Zigbee mesh network: unchanged
+- Synport local server: unchanged, middleware connects to its API
+- Notiflu dashboard: remains in parallel, new dashboard coexists
 
-Le middleware est un service additionnel qui se branche sur l'existant.
+The middleware is an additional service that plugs into existing infrastructure.
 
 ---
 
 ## Open Source
 
-| Composant | Licence |
+| Component | License |
 |-----------|---------|
-| CreditManager (smart contract Soroban) | MIT |
-| Middleware IoT | MIT |
-| PWA plaisancier | MIT |
-| Dashboard capitainerie | MIT |
-| Logiciel de supervision Micro BE (Synport/Notiflu) | Propriétaire (hors scope) |
+| CreditManager (Soroban smart contract) | MIT |
+| IoT Middleware | MIT |
+| Boater PWA | MIT |
+| Harbor Dashboard | MIT |
+| Micro BE supervision software (Synport/Notiflu) | Proprietary (out of scope) |
